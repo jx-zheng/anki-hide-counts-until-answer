@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from hide_counts_until_answer.counts_dom import bottom_bar_script, card_overlay_script
+from hide_counts_until_answer.counts_dom import answer_row_script, bottom_bar_script
 
 # qt/aqt/reviewer.py at the 25.09.2 tag: _bottomHTML, _showAnswerButton, _remaining.
 BOTTOM_SHELL = """
@@ -360,76 +360,99 @@ def test_whitelisted_question_then_other_question_keeps_counts(tmp_path: Path) -
     )
 
 
-_OVERLAY_RUNNER = r"""
+_ROW_RUNNER = r"""
 import { createRequire } from "module";
 import { readFileSync } from "fs";
 
 const require = createRequire(process.env.JSDOM_FROM);
 const { JSDOM } = require("jsdom");
-const show = readFileSync(process.argv[2], "utf8");
-const clear = readFileSync(process.argv[3], "utf8");
+const [shell, answerMiddle, show, clear, html] = process.argv
+  .slice(2, 7)
+  .map((path) => readFileSync(path, "utf8"));
 
-const dom = new JSDOM("<!doctype html><body><div id=qa>answer</div></body>", {
+const dom = new JSDOM("<!doctype html><body>" + shell + "</body>", {
   pretendToBeVisual: true,
   runScripts: "dangerously",
 });
 const doc = dom.window.document;
 function run(source) {
   const script = doc.createElement("script");
-  script.textContent = source;
+  script.textContent = "window.__hcuResult = " + source.trim();
   doc.body.appendChild(script);
+  return dom.window.__hcuResult;
 }
+doc.getElementById("middle").innerHTML = answerMiddle;
+const rows = () => doc.querySelectorAll("#hcu-answer-counts");
+
+// Nothing parked yet: nothing is drawn.
 run(show);
-const line = doc.getElementById("hcu-answer-counts");
-if (!line) throw new Error("answer counts are not shown");
-if (line.style.position !== "fixed") throw new Error("not fixed: " + line.style.cssText);
-if (line.style.left !== "50%") throw new Error("not centered: " + line.style.cssText);
-if (!line.style.transform.includes("translateX(-50%")) {
-  throw new Error("not centered: " + line.style.cssText);
+if (rows().length) throw new Error("row drawn without parked counts");
+
+doc.documentElement.setAttribute("data-hcu-html", html);
+run(show);
+run(show);
+if (rows().length !== 1) throw new Error("row count after two shows: " + rows().length);
+const row = rows()[0];
+const outer = doc.getElementById("outer");
+if (outer.firstElementChild !== row) throw new Error("row is not the first child of #outer");
+if (row.nextElementSibling !== doc.getElementById("innertable")) {
+  throw new Error("row is not directly above the bar table");
 }
-if (!line.style.bottom || line.style.bottom === "0px") {
-  throw new Error("line is flush with a bar edge: " + line.style.cssText);
+if (row.closest("#middle") || row.closest("button") || row.closest("td")) {
+  throw new Error("row is inside the buttons or the bar table");
 }
-if (line.closest("button") || line.closest("#middle") || line.closest("td.stat")) {
-  throw new Error("counts are inside the bottom bar");
+if (row.style.position) throw new Error("row is positioned: " + row.style.cssText);
+if (row.style.height !== "18px") throw new Error("row height: " + row.style.cssText);
+const marked = row.querySelector(".learn-count u");
+if (!marked || marked.textContent !== "3") throw new Error("counts missing: " + row.innerHTML);
+const labels = doc.querySelectorAll("#middle .nobold");
+if (labels.length !== 4) throw new Error("interval labels changed: " + labels.length);
+if (doc.querySelectorAll("#middle button[data-ease]").length !== 4) {
+  throw new Error("ease buttons changed");
 }
-const marked = line.querySelector(".learn-count u");
-if (!marked || marked.textContent !== "3") throw new Error("counts missing: " + line.innerHTML);
-const colors = doc.getElementById("hcu-answer-counts-style");
-if (!colors || !colors.textContent.includes(".new-count{color:var(--state-new)}")) {
-  throw new Error("count colors missing");
-}
-if (!colors.textContent.includes(".learn-count{color:var(--state-learn)}")) {
-  throw new Error("learn color missing");
-}
-if (!colors.textContent.includes(".review-count{color:var(--state-review)}")) {
-  throw new Error("review color missing");
-}
+
+// The next question: the row goes.
 run(clear);
-if (doc.getElementById("hcu-answer-counts")) throw new Error("overlay stayed on the next question");
-console.log("overlay ok");
+if (rows().length) throw new Error("row stayed on the next question");
+run(clear);
+console.log("row ok");
 """
 
 
-def test_answer_overlay_sits_above_the_toolbar(tmp_path: Path) -> None:
+def test_answer_counts_row_sits_above_the_interval_labels(tmp_path: Path) -> None:
     if shutil.which("node") is None:
-        pytest.fail("node is required to run the overlay regression")
+        pytest.fail("node is required to run the answer row regression")
     node_path = _jsdom_node_path()
     html = (
         '<span class=new-count>12</span> + '
         '<span class=learn-count><u>3</u></span> + '
         '<span class=review-count>40</span>'
     )
-    (tmp_path / "show.js").write_text(card_overlay_script(html), encoding="utf8")
-    (tmp_path / "clear.js").write_text(card_overlay_script(None), encoding="utf8")
-    (tmp_path / "run.mjs").write_text(_OVERLAY_RUNNER, encoding="utf8")
+    files = {
+        "shell.html": BOTTOM_SHELL,
+        "answer.html": ANSWER_MIDDLE,
+        "show.js": answer_row_script(True),
+        "clear.js": answer_row_script(False),
+        "html.txt": html,
+        "run.mjs": _ROW_RUNNER,
+    }
+    for name, contents in files.items():
+        (tmp_path / name).write_text(contents, encoding="utf8")
     parent = str(Path(node_path).parent / "package.json")
     if not Path(parent).is_file():
         parent = str(Path(node_path).parent / "node_modules" / "jsdom" / "package.json")
     env = dict(os.environ)
     env["JSDOM_FROM"] = parent
     subprocess.run(
-        ["node", str(tmp_path / "run.mjs"), str(tmp_path / "show.js"), str(tmp_path / "clear.js")],
+        [
+            "node",
+            str(tmp_path / "run.mjs"),
+            str(tmp_path / "shell.html"),
+            str(tmp_path / "answer.html"),
+            str(tmp_path / "show.js"),
+            str(tmp_path / "clear.js"),
+            str(tmp_path / "html.txt"),
+        ],
         check=True,
         cwd=tmp_path,
         env=env,

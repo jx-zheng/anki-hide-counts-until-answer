@@ -72,3 +72,49 @@ def test_manifest_and_config_docs() -> None:
     assert "enabled_deck_ids" in docs
     assert "enabled_deck_names" in docs
     assert "odid" in docs
+
+
+class _FakeWeb:
+    def __init__(self, height: int = 69, zoom: float = 1.0) -> None:
+        self._height = height
+        self._zoom = zoom
+        self.fixed: list[int] = []
+
+    def height(self) -> int:
+        return self._height
+
+    def zoomFactor(self) -> float:
+        return self._zoom
+
+    def setFixedHeight(self, value: int) -> None:
+        self._height = value
+        self.fixed.append(value)
+
+
+def test_bottom_bar_grows_for_the_row_and_goes_back() -> None:
+    ui._base_height = None
+    web = _FakeWeb(69)
+    ui._fit_bottom_height(web, 18)
+    assert web.height() == 87
+    # The 80 ms retry measures the same row: no second growth.
+    ui._fit_bottom_height(web, 18)
+    assert web.height() == 87
+    ui._restore_bottom_height(web)
+    assert web.height() == 69
+    assert ui._base_height is None
+    # Nothing grown: restoring is a no-op, not a resize.
+    web.fixed.clear()
+    ui._restore_bottom_height(web)
+    assert web.fixed == []
+
+
+def test_bottom_bar_height_follows_zoom_and_zero_height_restores() -> None:
+    ui._base_height = None
+    web = _FakeWeb(100, zoom=1.25)
+    ui._fit_bottom_height(web, 18)
+    assert web.height() == 100 + 23  # ceil(18 * 1.25)
+    ui._fit_bottom_height(web, 0)
+    assert web.height() == 100
+    ui._fit_bottom_height(web, None)
+    assert web.height() == 100
+    assert ui._base_height is None

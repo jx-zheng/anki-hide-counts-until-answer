@@ -18,15 +18,16 @@ still concealed when some other bottom bar leaves them in the page.
 
 The question side conceals the live nodes (and parks the ``.stattxt`` host
 outside ``#middle`` so Anki's answer HTML does not destroy them). The answer
-side leaves that host parked, so the bottom bar stays at stock height and
-the ease-button intervals are untouched. The same markup is shown in the
-reviewer card webview, ``position: fixed`` and centered on the viewport's
-bottom edge. That edge is the top of the toolbar, so the line sits in the
-gap above the bar the way the question's ``.stattxt`` floats above Show
-Answer. Painting it inside the bottom document clips it (``body { overflow:
-hidden }``) or lands it on the interval labels. Stock mode puts a concealed
-host back into ``#ansbut`` when the watcher hid the next question early; it
-does not delete a question Anki just drew.
+side leaves that host parked and draws the same markup as its own row at the
+top of the bottom bar: the first child of ``#outer``, centered, directly above
+the ease-button interval labels (``.nobold``). Anki's labels float above the
+buttons into the bar's first few pixels, so the bar has no free space there.
+The row has a fixed height, and the caller grows the bottom webview by that
+height while the row is shown and puts it back when the row goes. The card
+webview is not touched, so the line cannot cover card text, however long the
+card or short the window, and it sits below the Free Review stats line. Stock
+mode puts a concealed host back into ``#ansbut`` when the watcher hid the next
+question early; it does not delete a question Anki just drew.
 """
 
 from __future__ import annotations
@@ -47,22 +48,16 @@ QUESTION_HOST_SELECTOR = "#ansbut > span.stattxt"
 
 MODES: tuple[str, ...] = ("hide", "show", "stock")
 
-# Shown in the reviewer card webview, not the bottom bar. That viewport
-# already ends at the toolbar, so a small ``bottom`` is the gap above the
-# bar. ``left: 50%`` and ``translateX(-50%)`` match the centered Show Answer
-# counts. The line is not inside the bar, so it cannot cover ``.nobold``.
-ANSWER_OVERLAY_ID = "hcu-answer-counts"
-ANSWER_OVERLAY_STYLE = (
-    "position:fixed;left:50%;bottom:8px;transform:translateX(-50%);"
-    "z-index:1000;pointer-events:none;white-space:nowrap;font-size:small;"
-    "font-weight:normal;text-align:center;margin:0;padding:0;"
-)
-# reviewer.css does not include card-counts.scss. These variables are set
-# on the card webview, same names as the bottom bar.
-ANSWER_COUNT_COLORS = (
-    "#hcu-answer-counts .new-count{color:var(--state-new)}"
-    "#hcu-answer-counts .learn-count{color:var(--state-learn)}"
-    "#hcu-answer-counts .review-count{color:var(--state-review)}"
+# The answer-side row inside the bottom bar document. Its height is fixed so
+# the webview can be grown by exactly that much (CSS px; the caller applies
+# the webview's zoom). ``#outer`` is the ``<center>`` that wraps the bar table.
+ANSWER_ROW_ID = "hcu-answer-counts"
+ANSWER_ROW_HEIGHT_PX = 18
+ANSWER_ROW_STYLE = (
+    f"box-sizing:border-box;height:{ANSWER_ROW_HEIGHT_PX}px;"
+    f"line-height:{ANSWER_ROW_HEIGHT_PX}px;margin:0;padding:0;"
+    "text-align:center;white-space:nowrap;overflow:hidden;"
+    "font-size:small;font-weight:normal;pointer-events:none;"
 )
 
 
@@ -92,40 +87,37 @@ def should_restore_counts(new_state: str, old_state: str) -> bool:
     return old_state == "review" and new_state != "review"
 
 
-def card_overlay_script(html: str | None) -> str:
-    """JS for the reviewer card webview. Empty html removes the line.
+def answer_row_script(show: bool) -> str:
+    """JS for the bottom bar document. Returns the row height in CSS px.
 
-    The bottom-bar document cannot show this line: ``position: fixed`` there
-    is clipped by the toolbar webview. The card viewport's bottom edge is
-    the top of the toolbar.
+    ``show`` draws the parked count markup (``data-hcu-html``) as the first
+    child of ``#outer`` and returns its height, or 0 when there is nothing to
+    draw. ``show=False`` removes the row and returns 0. Safe to run twice.
     """
 
-    payload = html if isinstance(html, str) else ""
     return (
         "(function(){\n"
-        f"  var id = {json.dumps(ANSWER_OVERLAY_ID)};\n"
+        f"  var id = {json.dumps(ANSWER_ROW_ID)};\n"
         "  var node = document.getElementById(id);\n"
-        f"  var html = {json.dumps(payload)};\n"
-        "  if (!html) {\n"
+        f"  var want = {json.dumps(bool(show))};\n"
+        "  var html = document.documentElement.getAttribute('data-hcu-html') || '';\n"
+        "  var outer = document.getElementById('outer');\n"
+        "  if (!want || !html || !outer) {\n"
         "    if (node) node.remove();\n"
-        "    return;\n"
+        "    return 0;\n"
         "  }\n"
         "  if (!node) {\n"
         "    node = document.createElement('div');\n"
         "    node.id = id;\n"
         "    node.setAttribute('data-hcu', 'answer-counts');\n"
-        f"    node.style.cssText = {json.dumps(ANSWER_OVERLAY_STYLE)};\n"
-        "    (document.body || document.documentElement).appendChild(node);\n"
+        f"    node.style.cssText = {json.dumps(ANSWER_ROW_STYLE)};\n"
         "  }\n"
-        "  var styleId = id + '-style';\n"
-        "  if (!document.getElementById(styleId)) {\n"
-        "    var style = document.createElement('style');\n"
-        "    style.id = styleId;\n"
-        f"    style.textContent = {json.dumps(ANSWER_COUNT_COLORS)};\n"
-        "    (document.head || document.documentElement).appendChild(style);\n"
+        "  if (node.parentNode !== outer || outer.firstChild !== node) {\n"
+        "    outer.insertBefore(node, outer.firstChild);\n"
         "  }\n"
-        "  node.innerHTML = html;\n"
-        "})();\n"
+        "  if (node.innerHTML !== html) node.innerHTML = html;\n"
+        "  return node.getBoundingClientRect().height;\n"
+        "})()\n"
     )
 
 
@@ -305,8 +297,8 @@ _INSTALL_JS = r"""
   }
 
   function showCounts() {
-    // The parked host stays out of the bar. The card webview draws the line
-    // centered in the gap above the toolbar.
+    // The parked host stays out of #middle. The add-on draws the counts as
+    // their own row above the ease buttons (answer_row_script).
     var legacy = legacyOutside();
     if (legacy.length && answerIsShown()) {
       for (var i = 0; i < legacy.length; i++) unconceal(legacy[i]);

@@ -7,6 +7,7 @@ module without Anki.
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any
 
 from .allowlist import (
@@ -17,8 +18,8 @@ from .allowlist import (
     normalize_config,
 )
 from .counts_dom import (
+    answer_row_script,
     bottom_bar_script,
-    card_overlay_script,
     review_side_for_show_kind,
     should_restore_counts,
     visibility_for,
@@ -39,6 +40,9 @@ HELP_TEXT = (
 # has not concealed anything, so other decks are not touched.
 _applied = "stock"
 _menu_ready = False
+# Height of the bottom webview before the answer-side row grew it. None while
+# the row is not shown. Restored when the row goes.
+_base_height: int | None = None
 
 
 def install_hooks(gui_hooks: Any) -> None:
@@ -78,7 +82,7 @@ def on_card_will_show(text: str, card: Any, kind: str) -> str:
 
 
 def on_show_question(card: Any, *_args: Any) -> None:
-    _clear_answer_overlay()
+    _clear_answer_row()
     _on_review_side(card, "question")
     if _applied == "hide":
         _schedule_retry(card, "question", "hide")
@@ -92,19 +96,20 @@ def on_show_answer(card: Any, *_args: Any) -> None:
 
 
 def on_reviewer_will_end(*_args: Any) -> None:
-    _clear_answer_overlay()
+    _clear_answer_row()
     _apply_mode("stock")
 
 
 def on_state_change(new_state: str, old_state: str, *_args: Any) -> None:
     if should_restore_counts(new_state, old_state):
-        _clear_answer_overlay()
+        _clear_answer_row()
         _apply_mode("stock")
 
 
 def on_profile_will_close(*_args: Any) -> None:
-    global _applied
+    global _applied, _base_height
     _applied = "stock"
+    _base_height = None
 
 
 def on_main_window(*_args: Any) -> None:
@@ -181,52 +186,68 @@ def _apply_mode(mode: str) -> None:
     _eval_bottom(bottom_bar_script(mode))
 
 
-_COUNT_HTML_JS = 'document.documentElement.getAttribute("data-hcu-html") || ""'
-
-
 def _publish_answer_counts(card_id: Any) -> None:
-    """Copy the parked count markup into the card webview, above the toolbar."""
+    """Draw the parked counts as a row at the top of the bottom bar.
+
+    The row sits directly above the ease-button interval labels. The bottom
+    webview is fixed-height, so it grows by the row's height; the card
+    webview shrinks by the same amount and its content is never overlapped.
+    """
 
     web = _bottom_web()
     if web is None or not hasattr(web, "evalWithCallback"):
         return
 
-    def on_html(html: Any) -> None:
+    def on_height(height: Any) -> None:
         if _applied != "show" or not _still_on_side(card_id, "answer"):
             return
-        if not isinstance(html, str) or not html.strip():
-            _clear_answer_overlay()
-            return
-        _eval_reviewer(card_overlay_script(html))
+        _fit_bottom_height(web, height)
 
     try:
-        web.evalWithCallback(_COUNT_HTML_JS, on_html)
+        web.evalWithCallback(answer_row_script(True), on_height)
     except Exception:
-        logger.debug("could not read parked counts", exc_info=True)
+        logger.debug("could not draw the answer counts row", exc_info=True)
 
 
-def _clear_answer_overlay() -> None:
-    _eval_reviewer(card_overlay_script(None))
+def _fit_bottom_height(web: Any, row_css_px: Any) -> None:
+    """Grow the bottom webview to hold the row, or restore it when there is none."""
+
+    global _base_height
+    try:
+        row = float(row_css_px or 0)
+    except (TypeError, ValueError):
+        row = 0.0
+    if row <= 0:
+        _restore_bottom_height(web)
+        return
+    try:
+        if _base_height is None:
+            _base_height = int(web.height())
+        zoom = float(web.zoomFactor()) if hasattr(web, "zoomFactor") else 1.0
+        web.setFixedHeight(_base_height + math.ceil(row * zoom))
+    except Exception:
+        logger.debug("could not grow the bottom bar", exc_info=True)
 
 
-def _eval_reviewer(script: str) -> None:
-    web = _reviewer_web()
+def _restore_bottom_height(web: Any = None) -> None:
+    global _base_height
+    if _base_height is None:
+        return
+    base, _base_height = _base_height, None
+    web = web if web is not None else _bottom_web()
     if web is None:
         return
     try:
-        web.eval(script)
+        web.setFixedHeight(base)
     except Exception:
-        logger.debug("card overlay eval failed", exc_info=True)
+        logger.debug("could not restore the bottom bar height", exc_info=True)
 
 
-def _reviewer_web() -> Any:
-    from aqt import mw
+def _clear_answer_row() -> None:
+    """Remove the row and give the bottom bar its stock height back."""
 
-    reviewer = getattr(mw, "reviewer", None)
-    web = getattr(reviewer, "web", None) if reviewer is not None else None
-    if web is not None:
-        return web
-    return getattr(mw, "web", None)
+    _eval_bottom(answer_row_script(False))
+    _restore_bottom_height()
 
 
 def _eval_bottom(script: str) -> None:

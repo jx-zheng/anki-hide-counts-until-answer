@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from hide_counts_until_answer.counts_dom import (
     ANSWER_BUTTON_SELECTOR,
-    ANSWER_COUNT_COLORS,
-    ANSWER_OVERLAY_STYLE,
+    ANSWER_ROW_HEIGHT_PX,
+    ANSWER_ROW_ID,
+    ANSWER_ROW_STYLE,
     COUNT_CLASSES,
     LEGACY_COUNT_IDS,
     QUESTION_HOST_SELECTOR,
     bottom_bar_script,
-    card_overlay_script,
+    answer_row_script,
     count_class_selector,
     review_side_for_show_kind,
     should_restore_counts,
@@ -61,7 +62,7 @@ def test_script_uses_verified_selectors_and_does_not_drive_scheduling() -> None:
     assert 'window.__hcuSetMode("stock")' in bottom_bar_script("nope")
 
 
-def test_answer_overlay_is_centered_above_the_toolbar() -> None:
+def test_answer_counts_are_a_row_above_the_interval_labels() -> None:
     script = bottom_bar_script("show")
     assert "td.stat button" not in script
     assert "injectedCountHost" not in script
@@ -70,21 +71,22 @@ def test_answer_overlay_is_centered_above_the_toolbar() -> None:
     assert "adjustHeightToFit" not in script
     assert "getBoundingClientRect" not in script
     assert "scrollHeight" not in script
-    overlay = card_overlay_script(
-        '<span class=new-count>12</span> + <span class=learn-count><u>3</u></span>'
-    )
-    assert "position:fixed" in overlay
-    assert "left:50%" in overlay
-    assert "translateX(-50%)" in overlay
-    assert "bottom:8px" in overlay
-    assert ANSWER_OVERLAY_STYLE in overlay
-    assert ANSWER_COUNT_COLORS in overlay
-    assert ".new-count{color:var(--state-new)}" in overlay
-    assert ".learn-count{color:var(--state-learn)}" in overlay
-    assert ".review-count{color:var(--state-review)}" in overlay
-    assert "td.stat" not in overlay
-    assert "adjustHeightToFit" not in overlay
-    assert card_overlay_script(None).count(".remove()") == 1
+    row = answer_row_script(True)
+    assert ANSWER_ROW_ID == "hcu-answer-counts"
+    assert "want = true" in row
+    assert "document.getElementById('outer')" in row
+    assert "outer.insertBefore(node, outer.firstChild)" in row
+    assert "data-hcu-html" in row
+    assert "getBoundingClientRect().height" in row
+    assert ANSWER_ROW_STYLE in row
+    # In the bottom bar flow, fixed height, centered. Not a floating overlay.
+    assert f"height:{ANSWER_ROW_HEIGHT_PX}px" in ANSWER_ROW_STYLE
+    assert "text-align:center" in ANSWER_ROW_STYLE
+    assert "position" not in ANSWER_ROW_STYLE
+    assert "fixed" not in row
+    assert "translateX" not in row
+    assert "td.stat" not in row
+    assert "want = false" in answer_row_script(False)
     mode_only = bottom_bar_script("stock", apply=False)
     assert 'window.__hcuSetModeOnly("stock")' in mode_only
     assert 'window.__hcuSetMode("stock")' not in mode_only
